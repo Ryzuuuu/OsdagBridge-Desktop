@@ -622,6 +622,14 @@ class UIBuilder(QWidget):
                     grid.addWidget(container, row_idx, 0, 1, -1)
                     grid.setColumnStretch(0, 1)
                     col += 2
+                elif ftype == TYPE_NOTE:
+                    # Small explanatory text under a group of fields, full row width
+                    note = QLabel(field_def.get("text", ""))
+                    note.setObjectName(field_def.get("id", ""))
+                    note.setWordWrap(True)
+                    note.setStyleSheet("font-size: 10px; color: #777;")
+                    grid.addWidget(note, row_idx, 0, 1, -1)
+                    col += 2
                 elif ftype == TYPE_NOTICE:
                     # Notice has no label
                     field = self._create_field(field_def, field_width=200)
@@ -714,6 +722,11 @@ class UIBuilder(QWidget):
                 from osdagbridge_desktop.ui.utils.custom_widgets import SmartCursorComboBoxView
                 field.setView(SmartCursorComboBoxView())
 
+            # Fixed, read-only display value (e.g. "Optimized", "All Girder Pairs")
+            if field_def.get("enabled") is False:
+                field.setEnabled(False)
+                field.setProperty("fixed_display", True)
+
         elif ftype == TYPE_CHECKBOX:
             label_first = field_def.get("label_first", False)
             label_text  = "" if label_first else field_def.get("label", "")
@@ -738,6 +751,12 @@ class UIBuilder(QWidget):
                 field.stateChanged.connect(getattr(owner, on_change))
             if field_def.get("enabled") is False:
                 field.setEnabled(False)
+            if field_def.get("read_only"):
+                # Fixed, informative tick: stays enabled so the check mark is drawn,
+                # but ignores mouse and keyboard input.
+                field.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                field.setFocusPolicy(Qt.NoFocus)
+                field.setStyleSheet(field.styleSheet() + " QCheckBox { color: #777; }")
             return field
 
         elif ftype == TYPE_TEXTBOX:
@@ -817,8 +836,10 @@ class UIBuilder(QWidget):
 
             mode_widgets = {}
             for mode_name, mode_def in modes.items():
-                # merge field_id into mode_def for proper binding
-                merged = {**mode_def, "id": field_id}
+                # merge field_id into mode_def for proper binding; a mode may
+                # declare its own id so its value is stored apart from the field's
+                # Custom value (e.g. optimizer bounds vs. a fixed spacing).
+                merged = {"id": field_id, **mode_def}
                 mode_widgets[mode_name] = self._create_field(merged, field_width=field_width)
 
             widget = AdaptiveWidget(ctrl_id, mode_widgets, ai, field_id)
@@ -1539,7 +1560,13 @@ class UIBuilder(QWidget):
         Selected values are stored in ai.working_input_dict under field_id + '.selected'.
 
         Schema:
-            id   : str
+            id             : str
+            allowed_values : list, optional — values offered in the picker
+                             (default: SAIL approved plate thicknesses)
+            allowed_values_provider : str, optional — name of a method on the
+                             Additional Inputs dialog, called with field_id, that
+                             returns the values (for lists that depend on other inputs)
+            dialog_title   : str, optional
         """
         from osdagbridge_core.utils.common import SAIL_APPROVED_THICKNESS_VALUES
 
@@ -1572,9 +1599,13 @@ class UIBuilder(QWidget):
             if isinstance(current_raw, str):
                 current_raw = [v.strip() for v in current_raw.split(",") if v.strip()]
 
-            allowed = [str(v) for v in SAIL_APPROVED_THICKNESS_VALUES]
+            allowed = field_def.get("allowed_values") or SAIL_APPROVED_THICKNESS_VALUES
+            provider = field_def.get("allowed_values_provider") or ""
+            if provider and _ai is not None and hasattr(_ai, provider):
+                allowed = getattr(_ai, provider)(_fid)
+            allowed = [str(v) for v in allowed]
             dlg = CustomMultiSelectDialog(
-                title="Select Thickness Values",
+                title=field_def.get("dialog_title", "Select Thickness Values"),
                 selected_values=current_raw,
                 allowed_values=allowed,
                 parent=_combo,
@@ -1610,6 +1641,11 @@ class UIBuilder(QWidget):
 
             origin_widget = ai.findChild(QWidget, origin_key)
             target_widget = ai.findChild(QWidget, target_key)
+            # Handlers work on the field's own input widget: for an AdaptiveWidget
+            # target that is its Custom-mode widget (Optimized variants keep their
+            # values under their own ids).
+            if isinstance(target_widget, AdaptiveWidget):
+                target_widget = target_widget._mode_widgets.get("Custom") or target_widget.currentWidget()
 
             from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder._segment_table_widget import SegmentTableWidget
 
@@ -1623,6 +1659,10 @@ class UIBuilder(QWidget):
                 # Connect whichever child widget is currently active,
                 # and also connect all child widgets so mode switches are covered.
                 for mode_widget in origin_widget._mode_widgets.values():
+                    # Optimized variants with their own id (bounds / value lists /
+                    # fixed displays) are not inputs of this field.
+                    if mode_widget.objectName() != origin_key:
+                        continue
                     if isinstance(mode_widget, QLineEdit):
                         mode_widget.editingFinished.connect(
                             lambda k=origin_key, obj=target_widget, h=handler: h(k, obj)

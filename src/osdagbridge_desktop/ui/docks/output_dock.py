@@ -13,6 +13,11 @@ Design principles (mirrors InputDock):
       TYPE_CHECKBOX_ROW   — horizontal row of checkboxes  (exclusive: bool)
       TYPE_CHECKBOX_GRID  — N-column grid of checkboxes   (exclusive: bool)
       TYPE_BUTTON         — label + action button (design sections)
+      TYPE_TEXTBOX        — label + read-only value (filled after a run)
+
+ui_config_dict extra keys for TYPE_TITLE:
+    design_mode : str  — section shown only for this Design Type
+                         (see set_design_mode).
 
 ui_config_dict extra keys for analysis fields:
     group_title : str  — opens a nested bordered QGroupBox with this title;
@@ -39,7 +44,7 @@ from osdagbridge_core.utils.common import (
     KEY_UTIL_LONG_TRANS_SHEAR, KEY_UTIL_FATIGUE, KEY_UTIL_STRESS_LIMITATION,
     KEY_UTIL_DEFLECTION_CRACK, KEY_ANALYSIS_LOAD_COMBINATION,
     KEY_OUTPUT_DOCK_MEMBER_ID, KEY_OUTPUT_DOCK_LOAD_COMBINATION,
-    KEY_TS_NO_OF_GIRDERS,
+    KEY_TS_NO_OF_GIRDERS, TYPE_TEXTBOX,
 )
 from osdagbridge_desktop.ui.utils.custom_buttons import DockCustomButton
 from osdagbridge_desktop.ui.docks.dock_utils import apply_field_style
@@ -90,6 +95,9 @@ class OutputDock(QWidget):
         self.backend = backend
         self.setStyleSheet("background: transparent;")
 
+        # Sections shown only for one Design Type: (group widget, mode)
+        self._mode_groups: list[tuple[QWidget, str]] = []
+
         self.main_layout = QHBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(0)
@@ -107,6 +115,9 @@ class OutputDock(QWidget):
         content_layout.addLayout(self._build_bottom_buttons())
 
         self.main_layout.addWidget(content_container)
+
+        input_dock = getattr(parent, "input_dock", None)
+        self.set_design_mode(getattr(input_dock, "_current_design_mode", "Optimized"))
 
     # ── Toggle strip ─────────────────────────────────────────────────────────
 
@@ -247,6 +258,8 @@ class OutputDock(QWidget):
                 kind  = meta.get("kind", "design")
                 group, glayout = self._open_group(label, kind)
                 root_layout.addWidget(group)
+                if meta.get("design_mode"):
+                    self._mode_groups.append((group, str(meta["design_mode"])))
                 track = True
                 continue
 
@@ -297,6 +310,9 @@ class OutputDock(QWidget):
 
             elif ftype == TYPE_ONLY_BUTTON:
                 target.addLayout(self._make_only_button_row(label, meta))
+
+            elif ftype == TYPE_TEXTBOX:
+                target.addLayout(self._make_value_row(key, label, values, meta))
 
             # ── Close nested subgroup(s) if group_end declared ──────────────
             if meta.get("group_end"):
@@ -404,6 +420,8 @@ class OutputDock(QWidget):
 
         btn = QPushButton(label)
         btn.setCursor(pointing_hand_cursor())
+        if meta.get("tooltip"):
+            btn.setToolTip(meta["tooltip"])
         btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         btn.setStyleSheet(ACTION_BTN_STYLE)
         cb = getattr(self, meta.get("action", ""), None)
@@ -434,6 +452,25 @@ class OutputDock(QWidget):
             combo.setCurrentText(str(default))
         apply_field_style(combo)
         row.addWidget(combo, 1)
+        return row
+
+    def _make_value_row(self, key: str, label: str, value, meta: dict) -> QHBoxLayout:
+        """[Label | read-only value] row; value text is replaced after a run."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+
+        lbl = QLabel(label)
+        lbl.setStyleSheet(SMALL_LABEL_STYLE)
+        lbl.setMinimumWidth(110)
+        row.addWidget(lbl, 1)
+
+        val = QLabel("" if value is None else str(value))
+        val.setObjectName(key)
+        val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        val.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        val.setStyleSheet("QLabel { color:#000; font-size:10px; font-weight:bold; background:transparent; }")
+        row.addWidget(val)
         return row
 
     def _make_checkbox_grid(self, key: str, label: str, values, meta: dict) -> QVBoxLayout:
@@ -833,6 +870,12 @@ class OutputDock(QWidget):
                 bar.setVisible(True)
                 bar.set_value(0.0)
 
+        # Optimization section values back to "–"
+        if self.output_widget is not None:
+            for lbl in self.output_widget.findChildren(QLabel):
+                if lbl.objectName().startswith("output.optimization."):
+                    lbl.setText("\u2013")
+
         for key in (KEY_ANALYSIS_LOAD_COMBINATION, KEY_OUTPUT_DOCK_LOAD_COMBINATION,
                     KEY_OUTPUT_DOCK_MEMBER_ID):
             combo = self._w(key)
@@ -966,6 +1009,21 @@ class OutputDock(QWidget):
         from osdagbridge_desktop.ui.dialogs.deck_design import DeckDesign
         self._deck_design_dialog = DeckDesign(parent=self.parent)
         self._deck_design_dialog.exec()
+
+    # ── Design Type (Optimized / Custom) ────────────────────────────────
+
+    def set_design_mode(self, mode: str):
+        """Show the sections declared for *mode* (TYPE_TITLE meta design_mode); hide the rest."""
+        mode = str(mode or "").strip().lower()
+        for group, group_mode in self._mode_groups:
+            group.setVisible(group_mode.strip().lower() == mode)
+
+    def set_optimization_results(self, values: dict):
+        """Fill the Optimization section's value rows: {output key: display text}."""
+        for key, value in (values or {}).items():
+            w = self._w(key)
+            if isinstance(w, QLabel):
+                w.setText("\u2013" if value in (None, "") else str(value))
 
     # ── Checkbox Interfaces ──────────────────────────────────────────────
 

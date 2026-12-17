@@ -64,6 +64,9 @@ class AdditionalInputs(QDialog):
         # Store all tab refresh entries to be applied at Design
         self._refresh_entries = []
 
+        # Top-level tabs shown only for one Design Type: (tab widget, mode)
+        self._mode_tabs = []
+
         self.setObjectName("AdditionalInputs")
         self.setMinimumSize(900, 520)
         
@@ -156,6 +159,8 @@ class AdditionalInputs(QDialog):
                 filler_column_index=tab_def.get("filler_column_index", 2),
             )
             self.tabs.addTab(tab, tab_def["label"])
+            if tab_def.get("design_mode"):
+                self._mode_tabs.append((tab, tab_def["design_mode"]))
 
         main_layout.addWidget(self.tabs)
 
@@ -206,6 +211,40 @@ class AdditionalInputs(QDialog):
                 self._print_widget_tree(child, indent + 1)
 
     # ── Dialog Lifecycle ─────────────────────────────────────────────────────────
+
+    # ── Optimization tab ──────────────────────────────────────────────────────────
+
+    def _on_carbon_cost_toggled(self, *_args) -> None:  # on_change: carbon price and emission factors are editable only when carbon cost is included
+        cb = self.findChild(QCheckBox, KEY_OPT_CARBON_INCLUDE)
+        enabled = bool(cb and cb.isChecked())
+        for key in (KEY_OPT_CARBON_PRICE, KEY_OPT_CARBON_EF_STEEL,
+                    KEY_OPT_CARBON_EF_REINFORCEMENT, KEY_OPT_CARBON_EF_CONCRETE):
+            self._set_enabled(self.findChild(QWidget, key), enabled)
+            self._set_enabled(self.findChild(QLabel, key + "_label"), enabled)
+
+    def _on_optimizer_expert_settings_clicked(self) -> None:  # on_click: opens the PSO expert settings popup; values go to working_input_dict
+        from osdagbridge_desktop.ui.dialogs.additional_input.dialogs.optimizer_expert_dialog import OptimizerExpertDialog
+        OptimizerExpertDialog(ai=self, parent=self).exec()
+
+    def _is_optimized(self) -> bool:  # utility: True when the dialog is in Optimized design mode
+        return str(self.working_input_dict.get(KEY_DESIGN_MODE, "")).strip() == "Optimized"
+
+    def _input_widget(self, key: str) -> QWidget | None:  # utility: widget holding the Custom value of a field (unwraps AdaptiveWidget)
+        w = self.findChild(QWidget, key)
+        if isinstance(w, AdaptiveWidget):
+            return w._mode_widgets.get("Custom") or w.currentWidget()
+        return w
+
+    def _cb_designation_choices(self, field_id: str) -> list:  # provider: section designations offered in the Optimized CB value picker
+        from osdagbridge_core.utils.common import get_angle_designation_list, get_channel_section_list
+        type_key = {
+            KEY_MP_CB_BRACING_SECTION_DESIGNATION + ".values": KEY_MP_CB_BRACING_SECTION_TYPE,
+            KEY_MP_CB_TOP_CHORD_SECTION_DESIG + ".values":     KEY_MP_CB_TOP_CHORD_SECTION_TYPE,
+            KEY_MP_CB_BOTTOM_CHORD_SECTION_DESIG + ".values":  KEY_MP_CB_BOTTOM_CHORD_SECTION_TYPE,
+        }.get(field_id)
+        type_w = self.findChild(QComboBox, type_key) if type_key else None
+        stype = self._CB_SECTION_TYPE_MAP.get(type_w.currentText() if type_w else "", "angle")
+        return get_channel_section_list() if stype in ("channel", "double_channel") else get_angle_designation_list()
 
     def lock(self, lock: bool = True):  # enables or disables all input widgets inside the tab area; action buttons (save/defaults) are unaffected
         self._locked = lock
@@ -411,24 +450,29 @@ class AdditionalInputs(QDialog):
         if wrapper:
             wrapper.setVisible(not is_optimized)
 
-        # Hide section drawing when Optimized — only visible in Custom mode
+        # Section drawing stays visible in both modes. In Optimized it shows a
+        # reference section (the custom/default dimensions), not the optimum.
         wrapper = self.findChild(QWidget, KEY_MP_GD_SECTION_DRAWING)
         if wrapper:
-            wrapper.setVisible(not is_optimized)
+            wrapper.setVisible(True)
+        self._update_section_drawing()
 
-        # Stiffener fields — all greyed out when Optimized----------------------------
-        stiffener_keys = [
-            KEY_MP_STIFFENER_NO_BEARING_STIFFENERS, KEY_MP_STIFFENER_SPACING,
-            KEY_MP_STIFFENER_BEARING_THICKNESS, KEY_MP_STIFFENER_BEARING_OUTSTAND,
-            KEY_MP_STIFFENER_INTERMEDIATE, KEY_MP_STIFFENER_INTERMEDIATE_SPACING,
-            KEY_MP_STIFFENER_INTERMEDIATE_THICKNESS, KEY_MP_STIFFENER_INTERMEDIATE_OUTSTAND,
-            KEY_MP_STIFFENER_LONGITUDINAL, KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS,
-            KEY_MP_STIFFENER_DESIGN_METHOD, KEY_MP_STIFFENER_APPLY_ALL
-        ]
-        for key in stiffener_keys:
+        # Typical Section — girder count and spacing are searched by the optimizer
+        for key in [KEY_TS_NO_OF_GIRDERS, KEY_TS_GIRDER_SPACING]:
             w = self.findChild(QWidget, key)
             if w:
                 self._set_enabled(w, not is_optimized)
+
+        # Stiffener fields are AdaptiveWidgets (Optimized: fixed / bounds / value list).
+        # Only the per-member "apply to all" action is meaningless when Optimized.
+        w = self.findChild(QWidget, KEY_MP_STIFFENER_APPLY_ALL)
+        if w:
+            self._set_enabled(w, not is_optimized)
+
+        # Fixed-display widgets ("Optimized", "All Girder Members", ...) stay read-only
+        for w in self.findChildren(QComboBox):
+            if w.property("fixed_display"):
+                w.setEnabled(False)
 
         # Reload current member so widgets reflect dict values on every mode switch.
         # set_defaults only wrote base-key defaults so without this the initially
@@ -438,14 +482,18 @@ class AdditionalInputs(QDialog):
         if _stiff_combo and _stiff_combo.currentText().strip():
             self._load_stiffener_member_data(_stiff_combo.currentText().strip())
 
-        # In Custom mode re-apply conditional sub-field states------------------------
-        if not is_optimized:
-            w = self.findChild(QComboBox, KEY_MP_STIFFENER_INTERMEDIATE)
-            if w:
-                self._on_intermediate_stiffener_changed(w.currentText(), restore_default=False)
-            w = self.findChild(QComboBox, KEY_MP_STIFFENER_LONGITUDINAL)
-            if w:
-                self._on_longitudinal_stiffener_changed(w.currentText())
+        # Re-apply conditional sub-field states (each handler shows/enables
+        # everything when Optimized, since all girder members are designed at once)
+        w = self.findChild(QComboBox, KEY_MP_STIFFENER_INTERMEDIATE)
+        if w:
+            self._on_intermediate_stiffener_changed(w.currentText(), restore_default=False)
+        w = self.findChild(QComboBox, KEY_MP_STIFFENER_LONGITUDINAL)
+        if w:
+            self._on_longitudinal_stiffener_changed(w.currentText())
+        self._on_stiffener_member_bearing_changed(
+            KEY_MP_STIFFENER_SELECT_MEMBER_ID,
+            self.findChild(QWidget, KEY_MP_STIFFENER_NO_BEARING_STIFFENERS),
+        )
 
         # TODO: Must move it to refresh functionality after section_properties.py is removed-----------------
         widget = self.findChild(QLineEdit, KEY_MP_GD_TOTAL_SPAN)
@@ -492,16 +540,17 @@ class AdditionalInputs(QDialog):
         if cad:
             cad.update_cad_state(self.working_input_dict)
 
-        # Cross Bracing section fields — disabled when Optimized
-        cb_disable_keys = [
-            KEY_MP_CB_BRACING_SECTION_TYPE,       KEY_MP_CB_BRACING_SECTION_DESIGNATION,
-            KEY_MP_CB_TOP_CHORD_SECTION_TYPE,      KEY_MP_CB_TOP_CHORD_SECTION_DESIG,
-            KEY_MP_CB_BOTTOM_CHORD_SECTION_TYPE,   KEY_MP_CB_BOTTOM_CHORD_SECTION_DESIG,
-        ]
-        for key in cb_disable_keys:
-            w = self.findChild(QWidget, key)
-            if w:
-                self._set_enabled(w, not is_optimized)
+        # Cross Bracing — selection, count, type and designations are AdaptiveWidgets;
+        # section types stay editable in both modes. "Apply to all" is per-pair only.
+        w = self.findChild(QWidget, KEY_MP_CB_APPLY_ALL)
+        if w:
+            self._set_enabled(w, not is_optimized)
+        # Member IDs and spacing follow from the number of cross bracings, which
+        # is searched by the optimizer — not meaningful to show when Optimized.
+        for key in (KEY_MP_CB_MEMBER_ID, KEY_MP_CB_SPACING):
+            for w in (self.findChild(QWidget, key), self.findChild(QLabel, key + "_label")):
+                if w:
+                    w.setVisible(not is_optimized)
 
         # Re-apply CB layout state so checkbox-gating is respected on top of mode
         self._on_cb_bracing_layout_changed("", None)
@@ -509,6 +558,17 @@ class AdditionalInputs(QDialog):
         # Recompute CB spacing from current span and no. of cross bracings
         spacing_w = self.findChild(QLineEdit, KEY_MP_CB_SPACING)
         self._on_cb_spacing_computed("", spacing_w)
+
+        # Mode-specific top-level tabs (e.g. Optimization) ---------------------
+        for tab, mode in self._mode_tabs:
+            idx = self.tabs.indexOf(tab)
+            if idx >= 0:
+                self.tabs.setTabVisible(idx, mode == normalized)
+
+        # Optimization > Cost: carbon inputs follow their checkbox
+        carbon_cb = self.findChild(QCheckBox, KEY_OPT_CARBON_INCLUDE)
+        if carbon_cb is not None:
+            self._on_carbon_cost_toggled()
 
         # Apply Tab Active/Deactive States-------------------------------------
         self.refresh_typical_section()
@@ -2010,6 +2070,36 @@ class AdditionalInputs(QDialog):
                 elif isinstance(active, QLineEdit):
                     snapshot[key] = active.text().strip()
 
+        # Optimized: dimension fields hold bounds / value lists, not sizes.
+        # Draw a reference section from the default dimensions instead.
+        if str(self.working_input_dict.get(KEY_DESIGN_MODE, "")).strip() == "Optimized":
+            snapshot[KEY_MP_GIRDER_TYPE] = "Welded"
+            for key in [
+                KEY_MP_GIRDER_DEPTH, KEY_MP_GIRDER_TOP_FLANGE_WIDTH, KEY_MP_GIRDER_BOTTOM_FLANGE_WIDTH,
+                KEY_MP_GIRDER_TOP_FLANGE_THICKNESS, KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS,
+                KEY_MP_GIRDER_WEB_THICKNESS,
+            ]:
+                try:
+                    float(snapshot.get(key))
+                except (TypeError, ValueError):
+                    snapshot[key] = self.default_input_dict.get(key)
+            # Thicknesses are value lists ("All") in Optimized: draw typical plate
+            # girder proportions, snapped to SAIL plate thicknesses.
+            try:
+                depth = float(snapshot.get(KEY_MP_GIRDER_DEPTH))
+            except (TypeError, ValueError):
+                depth = None
+            if depth:
+                sail = sorted(float(v) for v in SAIL_APPROVED_THICKNESS_VALUES)
+                snap = lambda t: min(sail, key=lambda v: abs(v - t))
+                for key, ratio in [(KEY_MP_GIRDER_TOP_FLANGE_THICKNESS, 60.0),
+                                   (KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS, 60.0),
+                                   (KEY_MP_GIRDER_WEB_THICKNESS, 140.0)]:
+                    try:
+                        float(snapshot.get(key))
+                    except (TypeError, ValueError):
+                        snapshot[key] = snap(depth / ratio)
+
         widget.update_section(snapshot)
 
     def _compute_rolled_section_properties(self, working_input_dict: dict) -> dict:  # compute: looks up rolled I-section properties from catalog by designation
@@ -2139,6 +2229,12 @@ class AdditionalInputs(QDialog):
         target_widget.blockSignals(False)
 
     def _on_stiffener_member_bearing_changed(self, origin_key: str, target_widget: QWidget) -> None:  # END_CONNECTOR: shows bearing stiffener fields only for first (M1) or last (Mn) member in the girder
+        if self._is_optimized():
+            for key in [KEY_MP_STIFFENER_NO_BEARING_STIFFENERS, KEY_MP_STIFFENER_SPACING,
+                        KEY_MP_STIFFENER_BEARING_THICKNESS, KEY_MP_STIFFENER_BEARING_OUTSTAND]:
+                for w in (self.findChild(QWidget, key), self.findChild(QLabel, key + "_label")):
+                    if w: w.setVisible(True)
+            return
         import re
         combo = self.findChild(QComboBox, origin_key)
         if combo is None:
@@ -2190,6 +2286,12 @@ class AdditionalInputs(QDialog):
         self._update_stiffener_cad()
 
     def _on_intermediate_stiffener_changed(self, value: str, restore_default: bool = True) -> None:  # on_change: enables or disables intermediate stiffener sub-fields, auto-calculates spacing as 1.5 × web_depth when Yes
+        if self._is_optimized():
+            for key in [KEY_MP_STIFFENER_INTERMEDIATE_SPACING, KEY_MP_STIFFENER_INTERMEDIATE_THICKNESS,
+                        KEY_MP_STIFFENER_INTERMEDIATE_OUTSTAND]:
+                self._set_enabled(self.findChild(QWidget, key), True)
+                self._set_enabled(self.findChild(QLabel, key + "_label"), True)
+            return
         import re
         is_yes = str(value).strip() == "Yes"
         for key in [
@@ -2245,6 +2347,10 @@ class AdditionalInputs(QDialog):
         self._update_stiffener_cad()
 
     def _on_bearing_stiffener_count_changed(self, value: str) -> None:  # on_change: toggles spacing field enabled/disabled based on bearing stiffener count
+        if self._is_optimized():
+            self._set_enabled(self.findChild(QWidget, KEY_MP_STIFFENER_SPACING), True)
+            self._set_enabled(self.findChild(QLabel, KEY_MP_STIFFENER_SPACING + "_label"), True)
+            return
         """Disable spacing when count=1, enable + default 50mm when count>1."""
         try:
             count = int(value)
@@ -2266,6 +2372,10 @@ class AdditionalInputs(QDialog):
         self._update_stiffener_cad()
 
     def _on_longitudinal_stiffener_changed(self, value: str) -> None:  # on_change: enables or disables longitudinal thickness field based on selection
+        if self._is_optimized():
+            self._set_enabled(self.findChild(QWidget, KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS), True)
+            self._set_enabled(self.findChild(QLabel, KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS + "_label"), True)
+            return
         is_yes = str(value).strip() != "No"
         w   = self.findChild(QWidget, KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS)
         lbl = self.findChild(QLabel,  KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS + "_label")
@@ -2334,7 +2444,7 @@ class AdditionalInputs(QDialog):
 
         # Read every stiffener value and store it into working_input_dict.
         for key in self._STIFFENER_FIELD_KEYS:
-            w = self.findChild(QWidget, key)
+            w = self._input_widget(key)
             if isinstance(w, QComboBox):
                 value = w.currentText()
             elif isinstance(w, QLineEdit):
@@ -2361,7 +2471,7 @@ class AdditionalInputs(QDialog):
                 stored = self.working_input_dict.get(key, "")
                 if stored is None or stored == "":
                     continue
-            w = self.findChild(QWidget, key)
+            w = self._input_widget(key)
             if isinstance(w, QComboBox):
                 w.blockSignals(True)
                 w.setCurrentText(str(stored))
@@ -2388,7 +2498,7 @@ class AdditionalInputs(QDialog):
         # (same pattern as _update_section_drawing)
         snapshot = dict(self.working_input_dict)
         for key in self._STIFFENER_FIELD_KEYS:
-            w = self.findChild(QWidget, key)
+            w = self._input_widget(key)
             if isinstance(w, QComboBox):
                 snapshot[key] = w.currentText()
             elif isinstance(w, QLineEdit):
@@ -3019,7 +3129,7 @@ class AdditionalInputs(QDialog):
 
         values = {}
         for key in self._CB_FIELD_KEYS:
-            w = self.findChild(QWidget, key)
+            w = self._input_widget(key)
             if isinstance(w, QComboBox):
                 values[key] = w.currentText()
             elif isinstance(w, QCheckBox):
@@ -3043,7 +3153,7 @@ class AdditionalInputs(QDialog):
 
         cb_widgets = []
         for key in self._CB_FIELD_KEYS:
-            w = self.findChild(QWidget, key)
+            w = self._input_widget(key)
             if w is not None:
                 w.blockSignals(True)
                 cb_widgets.append(w)
@@ -3053,7 +3163,7 @@ class AdditionalInputs(QDialog):
                 value = self.working_input_dict.get(key + suffix)
                 if value is None:
                     continue
-                w = self.findChild(QWidget, key)
+                w = self._input_widget(key)
                 if isinstance(w, QComboBox):
                     w.setCurrentText(str(value))
                 elif isinstance(w, QCheckBox):
@@ -3122,22 +3232,21 @@ class AdditionalInputs(QDialog):
 
         top_checked    = bool(top_cb    and top_cb.isChecked())
         bottom_checked = bool(bottom_cb and bottom_cb.isChecked())
-        is_custom      = str(self.working_input_dict.get(KEY_DESIGN_MODE, "Optimized")).strip() == "Custom"
 
         # Enable/disable Bracing section type & designation
         for key in (KEY_MP_CB_BRACING_SECTION_TYPE, KEY_MP_CB_BRACING_SECTION_DESIGNATION):
             w = self.findChild(QWidget, key)
-            self._set_enabled(w, is_custom)
+            self._set_enabled(w, True)
 
         # Enable/disable Top Chord section type & designation
         for key in (KEY_MP_CB_TOP_CHORD_SECTION_TYPE, KEY_MP_CB_TOP_CHORD_SECTION_DESIG):
             w = self.findChild(QWidget, key)
-            self._set_enabled(w, is_custom and top_checked)
+            self._set_enabled(w, top_checked)
 
         # Enable/disable Bottom Chord section type & designation
         for key in (KEY_MP_CB_BOTTOM_CHORD_SECTION_TYPE, KEY_MP_CB_BOTTOM_CHORD_SECTION_DESIG):
             w = self.findChild(QWidget, key)
-            self._set_enabled(w, is_custom and bottom_checked)
+            self._set_enabled(w, bottom_checked)
 
         # Show/hide Top Chord CAD section card
         top_section = self.findChild(QWidget, KEY_MP_CB_TOP_CHORD_PREVIEW_SECTION)

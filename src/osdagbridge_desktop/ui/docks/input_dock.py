@@ -81,6 +81,8 @@ class InputDock(QWidget):
         self._material_previous_selection  = {}
         # key → list of (widget_ref, placeholder_method_name) for dynamic placeholders
         self._dynamic_placeholder_map: dict[str, tuple[QLineEdit, str]] = {}
+        # Buttons whose label follows a controller field (schema: button_label_by_mode)
+        self._mode_labelled_buttons: list[tuple[QPushButton, dict]] = []
 
         self._basic_inputs_saved_list:      list[dict] = []
         self._additional_inputs_saved_list: list[dict] = []
@@ -95,16 +97,6 @@ class InputDock(QWidget):
         self.main_layout.addWidget(self.left_container)
         self._build_toggle_strip()
 
-        # Disable Optimize button and change it to Custom
-        mode_widget = self.input_widget.findChild(QComboBox, KEY_DESIGN_MODE)
-        if mode_widget:
-            mode_widget.blockSignals(True) # to block call to common_design_func()
-            mode_widget.setCurrentText("Custom")
-            model = mode_widget.model()
-            model.item(0).setEnabled(False)
-            mode_widget.blockSignals(False)
-            self._current_design_mode = "Custom" # Change Design Mode
-            self.parent.input_dict[KEY_DESIGN_MODE] = "Custom" # Change Design Mode in input_dict
 
     # ── Widget lookup ─────────────────────────────────────────────────────────
 
@@ -481,6 +473,11 @@ class InputDock(QWidget):
         btn_text = meta.get("button_label")
         btn = QPushButton(btn_text)
         btn.setObjectName(key)
+        label_by_mode = meta.get("button_label_by_mode")
+        if label_by_mode:
+            self._mode_labelled_buttons.append((btn, label_by_mode))
+            mode_now = self._current_design_mode if label_by_mode.get("controller") == KEY_DESIGN_MODE else ""
+            btn.setText(label_by_mode.get(mode_now, btn_text))
         btn.setCursor(pointing_hand_cursor())
         btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         btn.setStyleSheet(ACTION_BTN_STYLE)
@@ -688,8 +685,21 @@ class InputDock(QWidget):
     def _on_design_mode_changed(self, mode_text: str = ""):
         self._current_design_mode = str(mode_text or "Optimized").strip()
         self.is_require_field_changed = True
+        self._refresh_mode_labelled_buttons()
+        output_dock = getattr(self.parent, "output_dock", None)
+        if output_dock is not None:
+            output_dock.set_design_mode(self._current_design_mode)
         if self._current_design_mode.lower() == "custom":
             self.parent.common_design_func("Additional Inputs", target_tab="Member Properties")
+    def _refresh_mode_labelled_buttons(self):
+        """Relabel schema buttons that declare ``button_label_by_mode`` (e.g. Modify Here / Set Bounds)."""
+        for btn, label_by_mode in self._mode_labelled_buttons:
+            if label_by_mode.get("controller") != KEY_DESIGN_MODE:
+                continue
+            text = label_by_mode.get(self._current_design_mode)
+            if text:
+                btn.setText(text)
+
     # ══════════════════════════════════════════════════════════════════════════
     # Carriageway validation
     # ══════════════════════════════════════════════════════════════════════════
@@ -1111,6 +1121,10 @@ class InputDock(QWidget):
 
         if KEY_DESIGN_MODE in data and data[KEY_DESIGN_MODE]:
             self._current_design_mode = str(data[KEY_DESIGN_MODE]).strip()
+            self._refresh_mode_labelled_buttons()
+            output_dock = getattr(self.parent, "output_dock", None)
+            if output_dock is not None:
+                output_dock.set_design_mode(self._current_design_mode)
 
         # Mark required fields as changed so solve_extend_basic_input_dict
         # runs on the next Design call and derives all computed defaults.
