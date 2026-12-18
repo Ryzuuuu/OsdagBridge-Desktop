@@ -97,7 +97,6 @@ class InputDock(QWidget):
         self.main_layout.addWidget(self.left_container)
         self._build_toggle_strip()
 
-
     # ── Widget lookup ─────────────────────────────────────────────────────────
 
     def _w(self, key) -> QWidget | None:
@@ -691,6 +690,7 @@ class InputDock(QWidget):
             output_dock.set_design_mode(self._current_design_mode)
         if self._current_design_mode.lower() == "custom":
             self.parent.common_design_func("Additional Inputs", target_tab="Member Properties")
+
     def _refresh_mode_labelled_buttons(self):
         """Relabel schema buttons that declare ``button_label_by_mode`` (e.g. Modify Here / Set Bounds)."""
         for btn, label_by_mode in self._mode_labelled_buttons:

@@ -13,7 +13,9 @@ Design principles (mirrors InputDock):
       TYPE_CHECKBOX_ROW   — horizontal row of checkboxes  (exclusive: bool)
       TYPE_CHECKBOX_GRID  — N-column grid of checkboxes   (exclusive: bool)
       TYPE_BUTTON         — label + action button (design sections)
-      TYPE_TEXTBOX        — label + read-only value (filled after a run)
+      TYPE_TEXTBOX        — label + read-only value box (filled after a run);
+                            meta indicator: True draws a status dot instead
+      TYPE_NOTE           — small wrapped help text
 
 ui_config_dict extra keys for TYPE_TITLE:
     design_mode : str  — section shown only for this Design Type
@@ -32,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSizePolicy,
-    QPushButton, QGroupBox, QCheckBox, QScrollArea, QFrame, QComboBox,
+    QPushButton, QGroupBox, QCheckBox, QScrollArea, QFrame, QComboBox, QLineEdit,
 )
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIcon
@@ -44,7 +46,8 @@ from osdagbridge_core.utils.common import (
     KEY_UTIL_LONG_TRANS_SHEAR, KEY_UTIL_FATIGUE, KEY_UTIL_STRESS_LIMITATION,
     KEY_UTIL_DEFLECTION_CRACK, KEY_ANALYSIS_LOAD_COMBINATION,
     KEY_OUTPUT_DOCK_MEMBER_ID, KEY_OUTPUT_DOCK_LOAD_COMBINATION,
-    KEY_TS_NO_OF_GIRDERS, TYPE_TEXTBOX,
+    KEY_TS_NO_OF_GIRDERS, TYPE_TEXTBOX, TYPE_NOTE,
+    KEY_OUT_OPT_STATUS,
 )
 from osdagbridge_desktop.ui.utils.custom_buttons import DockCustomButton
 from osdagbridge_desktop.ui.docks.dock_utils import apply_field_style
@@ -97,6 +100,9 @@ class OutputDock(QWidget):
 
         # Sections shown only for one Design Type: (group widget, mode)
         self._mode_groups: list[tuple[QWidget, str]] = []
+        # Optimization section: placeholder text per value key, and the latest results
+        self._value_placeholders: dict[str, str] = {}
+        self.optimization_results: dict = {}
 
         self.main_layout = QHBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
@@ -232,6 +238,7 @@ class OutputDock(QWidget):
                 pass
 
         track          = False
+        last_button_row = None
         group          = None
         glayout        = None
         subgroup_stack: list[tuple[QGroupBox, QVBoxLayout]] = []
@@ -309,10 +316,27 @@ class OutputDock(QWidget):
                 target.addWidget(bar)
 
             elif ftype == TYPE_ONLY_BUTTON:
-                target.addLayout(self._make_only_button_row(label, meta))
+                if meta.get("same_row") and last_button_row is not None:
+                    # Share the row of the previous button (e.g. Apply to Inputs | Export Design)
+                    btn_row = self._make_only_button_row(label, meta)
+                    btn = btn_row.takeAt(0).widget()
+                    last_button_row.addWidget(btn, 1)
+                else:
+                    last_button_row = self._make_only_button_row(label, meta)
+                    target.addLayout(last_button_row)
 
             elif ftype == TYPE_TEXTBOX:
                 target.addLayout(self._make_value_row(key, label, values, meta))
+
+            elif ftype == TYPE_NOTE:
+                note = QLabel(label or "")
+                note.setObjectName(key)
+                note.setWordWrap(True)
+                note.setStyleSheet("QLabel { color:#555; font-size:10px; background:transparent; }")
+                target.addWidget(note)
+
+            if ftype != TYPE_ONLY_BUTTON:
+                last_button_row = None
 
             # ── Close nested subgroup(s) if group_end declared ──────────────
             if meta.get("group_end"):
@@ -455,23 +479,60 @@ class OutputDock(QWidget):
         return row
 
     def _make_value_row(self, key: str, label: str, value, meta: dict) -> QHBoxLayout:
-        """[Label | read-only value] row; value text is replaced after a run."""
+        """[Label | read-only value box] row; the text is replaced after a run.
+        With meta indicator=True the value is a status dot plus text (no box)."""
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
 
         lbl = QLabel(label)
-        lbl.setStyleSheet(SMALL_LABEL_STYLE)
+        lbl.setTextFormat(Qt.RichText)
+        lbl.setWordWrap(True)
+        lbl.setStyleSheet(LABEL_STYLE)
         lbl.setMinimumWidth(110)
-        row.addWidget(lbl, 1)
+        row.addWidget(lbl, 5)
 
-        val = QLabel("" if value is None else str(value))
-        val.setObjectName(key)
-        val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        val.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        val.setStyleSheet("QLabel { color:#000; font-size:10px; font-weight:bold; background:transparent; }")
-        row.addWidget(val)
+        placeholder = "" if value is None else str(value)
+        self._value_placeholders[key] = placeholder
+
+        if meta.get("indicator"):
+            holder = QWidget()
+            holder.setMinimumWidth(110)
+            h = QHBoxLayout(holder)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+            dot = QLabel()
+            dot.setObjectName(key + ".indicator")
+            dot.setFixedSize(12, 12)
+            self._style_status_dot(dot, "")
+            text = QLabel(placeholder)
+            text.setObjectName(key)
+            text.setStyleSheet(LABEL_STYLE)
+            h.addWidget(dot)
+            h.addWidget(text, 1)
+            row.addWidget(holder, 4)
+            return row
+
+        box = QLineEdit(placeholder)
+        box.setObjectName(key)
+        box.setReadOnly(True)
+        box.setFocusPolicy(Qt.ClickFocus)
+        apply_field_style(box)
+        box.setMinimumWidth(110)
+        row.addWidget(box, 4)
         return row
+
+    @staticmethod
+    def _style_status_dot(dot: QLabel, status: str):
+        """Hollow grey before a run; green for Pass/Feasible, red otherwise."""
+        s = str(status or "").strip().lower()
+        if not s or s == "\u2013":
+            style = "border:1.5px solid #555; background:transparent;"
+        elif s in ("pass", "passed", "feasible", "ok", "safe"):
+            style = "border:1.5px solid #2E7D32; background:#43A047;"
+        else:
+            style = "border:1.5px solid #B71C1C; background:#E53935;"
+        dot.setStyleSheet(f"QLabel {{ {style} border-radius:6px; }}")
 
     def _make_checkbox_grid(self, key: str, label: str, values, meta: dict) -> QVBoxLayout:
         """
@@ -870,11 +931,8 @@ class OutputDock(QWidget):
                 bar.setVisible(True)
                 bar.set_value(0.0)
 
-        # Optimization section values back to "–"
-        if self.output_widget is not None:
-            for lbl in self.output_widget.findChildren(QLabel):
-                if lbl.objectName().startswith("output.optimization."):
-                    lbl.setText("\u2013")
+        # Optimization section back to its placeholders
+        self._clear_optimization_results()
 
         for key in (KEY_ANALYSIS_LOAD_COMBINATION, KEY_OUTPUT_DOCK_LOAD_COMBINATION,
                     KEY_OUTPUT_DOCK_MEMBER_ID):
@@ -1019,11 +1077,54 @@ class OutputDock(QWidget):
             group.setVisible(group_mode.strip().lower() == mode)
 
     def set_optimization_results(self, values: dict):
-        """Fill the Optimization section's value rows: {output key: display text}."""
-        for key, value in (values or {}).items():
+        """Fill the Optimization section: {output key: display text}. Empty values show "–"."""
+        self.optimization_results = dict(values or {})
+        for key, value in self.optimization_results.items():
             w = self._w(key)
-            if isinstance(w, QLabel):
-                w.setText("\u2013" if value in (None, "") else str(value))
+            text = "\u2013" if value in (None, "") else str(value)
+            if isinstance(w, (QLineEdit, QLabel)):
+                w.setText(text)
+                if isinstance(w, QLineEdit):
+                    w.setCursorPosition(0)
+            if key == KEY_OUT_OPT_STATUS:
+                dot = self._w(key + ".indicator")
+                if isinstance(dot, QLabel):
+                    self._style_status_dot(dot, text)
+
+    def _clear_optimization_results(self):
+        self.optimization_results = {}
+        for key, placeholder in self._value_placeholders.items():
+            w = self._w(key)
+            if isinstance(w, (QLineEdit, QLabel)):
+                w.setText(placeholder)
+        dot = self._w(KEY_OUT_OPT_STATUS + ".indicator")
+        if isinstance(dot, QLabel):
+            self._style_status_dot(dot, "")
+
+    def _require_optimization_results(self) -> bool:
+        """True if an optimization run has filled the section; otherwise explain and return False."""
+        if self.optimization_results:
+            return True
+        CustomMessageBox(
+            title="Optimization",
+            text="No optimization results yet. Run the design with Design Type set to Optimized first.",
+            dialogType=MessageBoxType.Information,
+        ).exec()
+        return False
+
+    # Action buttons of the Optimization section. They need an optimization run;
+    # until the optimizer reports results they only explain that.
+    def open_optimization_convergence(self):
+        self._require_optimization_results()
+
+    def open_optimization_summary(self):
+        self._require_optimization_results()
+
+    def apply_optimum_to_inputs(self):
+        self._require_optimization_results()
+
+    def export_optimum_design(self):
+        self._require_optimization_results()
 
     # ── Checkbox Interfaces ──────────────────────────────────────────────
 

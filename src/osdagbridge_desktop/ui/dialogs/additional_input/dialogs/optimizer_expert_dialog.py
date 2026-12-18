@@ -6,7 +6,7 @@ so edits flow through AdditionalInputs._on_field_edited like any other input.
 Cancel restores the values the dialog was opened with.
 
 Usage:
-    OptimizerExpertDialog(ai=additional_inputs, parent=additional_inputs).exec()
+    OptimizerExpertDialog(dialog=additional_inputs, parent=additional_inputs).exec()
 """
 from __future__ import annotations
 
@@ -31,13 +31,13 @@ def _schema_field_ids(schema: dict) -> list[str]:
 
 
 class OptimizerExpertDialog(QDialog):
-    def __init__(self, ai, parent=None):
+    def __init__(self, dialog, parent=None):
         super().__init__(parent)
         from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder.common_ui_builder import UIBuilder
 
-        self._ai = ai
+        self._dialog = dialog
         self._keys = _schema_field_ids(OPTIMIZER_EXPERT_SETTINGS_SCHEMA)
-        self._initial = {k: ai.working_input_dict.get(k) for k in self._keys}
+        self._initial = {k: dialog.working_input_dict.get(k) for k in self._keys}
 
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint)
         self.setWindowModality(Qt.ApplicationModal)
@@ -53,11 +53,11 @@ class OptimizerExpertDialog(QDialog):
         root.addWidget(title_bar)
 
         body = UIBuilder(
-            owner=ai,
+            owner=dialog,
             schema=OPTIMIZER_EXPERT_SETTINGS_SCHEMA,
             card_title="",
             main_widget_object_name=OPTIMIZER_EXPERT_SETTINGS_SCHEMA["id"],
-            additional_input_instance=ai,
+            additional_input_instance=dialog,
             with_scroll=False,
             filler_column_index=None,
         )
@@ -100,5 +100,5 @@ class OptimizerExpertDialog(QDialog):
 
     def reject(self):
         for key, value in self._initial.items():
-            self._ai.working_input_dict[key] = value
+            self._dialog.working_input_dict[key] = value
         super().reject()

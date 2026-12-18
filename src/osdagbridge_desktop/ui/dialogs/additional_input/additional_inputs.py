@@ -210,9 +210,7 @@ class AdditionalInputs(QDialog):
             if isinstance(child, QWidget):
                 self._print_widget_tree(child, indent + 1)
 
-    # ── Dialog Lifecycle ─────────────────────────────────────────────────────────
-
-    # ── Optimization tab ──────────────────────────────────────────────────────────
+    # ── Optimization tab and Optimized-mode helpers ───────────────────────────────
 
     def _on_carbon_cost_toggled(self, *_args) -> None:  # on_change: carbon price and emission factors are editable only when carbon cost is included
         cb = self.findChild(QCheckBox, KEY_OPT_CARBON_INCLUDE)
@@ -224,7 +222,7 @@ class AdditionalInputs(QDialog):
 
     def _on_optimizer_expert_settings_clicked(self) -> None:  # on_click: opens the PSO expert settings popup; values go to working_input_dict
         from osdagbridge_desktop.ui.dialogs.additional_input.dialogs.optimizer_expert_dialog import OptimizerExpertDialog
-        OptimizerExpertDialog(ai=self, parent=self).exec()
+        OptimizerExpertDialog(dialog=self, parent=self).exec()
 
     def _is_optimized(self) -> bool:  # utility: True when the dialog is in Optimized design mode
         return str(self.working_input_dict.get(KEY_DESIGN_MODE, "")).strip() == "Optimized"
@@ -245,6 +243,8 @@ class AdditionalInputs(QDialog):
         type_w = self.findChild(QComboBox, type_key) if type_key else None
         stype = self._CB_SECTION_TYPE_MAP.get(type_w.currentText() if type_w else "", "angle")
         return get_channel_section_list() if stype in ("channel", "double_channel") else get_angle_designation_list()
+
+    # ── Dialog Lifecycle ─────────────────────────────────────────────────────────
 
     def lock(self, lock: bool = True):  # enables or disables all input widgets inside the tab area; action buttons (save/defaults) are unaffected
         self._locked = lock
@@ -329,7 +329,7 @@ class AdditionalInputs(QDialog):
                         text = f"{float(value):.2e}"
                     elif str(value).strip().lstrip('-').isdigit():
                         text = str(value).strip()
-                    elif ("crash_barrier" in name) or ("median" in name) or ("railing" in name) or ("wearing_course" in name):
+                    elif ("crash_barrier" in name) or ("median" in name) or ("railing" in name) or ("wearing_course" in name) or name.startswith("optimization."):
                         text = str(value).strip()
                     else:
                         text = f"{float(value):.2f}"
@@ -430,11 +430,13 @@ class AdditionalInputs(QDialog):
             if getattr(adaptive, "_controller_id", "") == KEY_DESIGN_MODE:
                 adaptive.switch_mode(normalized)
 
-        # Type & Symmetry — disabled when Optimized -------------------------------
-        for key in [KEY_MP_GIRDER_TYPE, KEY_MP_GIRDER_SYMMETRY]:
-            w = self.findChild(QWidget, key)
-            if w:
-                self._set_enabled(w, not is_optimized)
+        # Type — disabled (Welded) when Optimized; Symmetry stays a user choice --
+        w = self.findChild(QWidget, KEY_MP_GIRDER_TYPE)
+        if w:
+            self._set_enabled(w, not is_optimized)
+        w = self.findChild(QWidget, KEY_MP_GIRDER_SYMMETRY)
+        if w:
+            self._set_enabled(w, True)
 
         # Web Type — read-only and forced to "Thin Web with ITS" when Optimized ----------------
         web_type_w = self.findChild(QComboBox, KEY_MP_GIRDER_WEB_TYPE)
@@ -457,11 +459,11 @@ class AdditionalInputs(QDialog):
             wrapper.setVisible(True)
         self._update_section_drawing()
 
-        # Typical Section — girder count and spacing are searched by the optimizer
-        for key in [KEY_TS_NO_OF_GIRDERS, KEY_TS_GIRDER_SPACING]:
-            w = self.findChild(QWidget, key)
-            if w:
-                self._set_enabled(w, not is_optimized)
+        # Typical Section — girder count and deck thickness switch to Set Bounds
+        # (AdaptiveWidgets); spacing follows from the girder count, so it is greyed.
+        w = self.findChild(QLineEdit, KEY_TS_GIRDER_SPACING)
+        if w:
+            self._set_enabled(w, not is_optimized)
 
         # Stiffener fields are AdaptiveWidgets (Optimized: fixed / bounds / value list).
         # Only the per-member "apply to all" action is meaningless when Optimized.
@@ -541,10 +543,12 @@ class AdditionalInputs(QDialog):
             cad.update_cad_state(self.working_input_dict)
 
         # Cross Bracing — selection, count, type and designations are AdaptiveWidgets;
-        # section types stay editable in both modes. "Apply to all" is per-pair only.
+        # section types stay editable in both modes. "Apply to all" is per-pair only,
+        # so it is hidden when all girder pairs are optimized together.
         w = self.findChild(QWidget, KEY_MP_CB_APPLY_ALL)
         if w:
             self._set_enabled(w, not is_optimized)
+            w.setVisible(not is_optimized)
         # Member IDs and spacing follow from the number of cross bracings, which
         # is searched by the optimizer — not meaningful to show when Optimized.
         for key in (KEY_MP_CB_MEMBER_ID, KEY_MP_CB_SPACING):
@@ -626,7 +630,7 @@ class AdditionalInputs(QDialog):
                 try:
                     if str(value).strip().lstrip('-').isdigit():
                         text = str(value).strip()
-                    elif ("crash_barrier" in name) or ("median" in name) or ("railing" in name) or ("wearing_course" in name):
+                    elif ("crash_barrier" in name) or ("median" in name) or ("railing" in name) or ("wearing_course" in name) or name.startswith("optimization."):
                         text = str(value).strip()
                     else:
                         text = f"{float(value):.2f}"
@@ -1863,6 +1867,13 @@ class AdditionalInputs(QDialog):
         suffix = f".G{gi}.M{mi}"
         self.working_input_dict[field_id + suffix] = result
         print(f"[BOUNDS_ACCEPTED] {field_id + suffix} = {result}")
+        # Symmetric girder: bottom flange width bounds follow the top flange
+        if field_id == KEY_MP_GIRDER_TOP_FLANGE_WIDTH and self._is_symmetric(suffix):
+            self.working_input_dict[KEY_MP_GIRDER_BOTTOM_FLANGE_WIDTH + suffix] = dict(result)
+
+    def _is_symmetric(self, suffix: str) -> bool:  # utility: True when the member's girder symmetry is "Girder Symmetric"
+        sym = str(self.working_input_dict.get(KEY_MP_GIRDER_SYMMETRY + suffix, "Girder Symmetric"))
+        return sym.strip().lower() == "girder symmetric"
 
     def _on_all_custom_selected(self, field_id: str, chosen: list) -> None:  # on_change: stores TYPE_ALL_CUSTOM selection list under the current member's dynamic key
         gi, mi = self._get_current_girder_member_indices()
@@ -1870,6 +1881,10 @@ class AdditionalInputs(QDialog):
         self.working_input_dict[field_id + ".selected" + suffix] = chosen
         self.working_input_dict[field_id + suffix] = "Custom"
         print(f"[ALL_CUSTOM_SELECTED] {field_id}.selected{suffix} = {chosen}")
+        # Symmetric girder: bottom flange thickness list follows the top flange
+        if field_id == KEY_MP_GIRDER_TOP_FLANGE_THICKNESS and self._is_symmetric(suffix):
+            self.working_input_dict[KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS + ".selected" + suffix] = list(chosen)
+            self.working_input_dict[KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS + suffix] = "Custom"
 
     def _copy_girder_properties(self, source_g: int, target_g: int) -> None:
         import copy, re
@@ -1985,14 +2000,12 @@ class AdditionalInputs(QDialog):
         self.working_input_dict[KEY_MP_GIRDER_SYMMETRY + suffix] = symmetry
 
         is_symmetric = symmetry.strip().lower() == "girder symmetric"
-        is_optimized = str(self.working_input_dict.get(KEY_DESIGN_MODE, "Optimized")).strip() == "Optimized"
 
         bw = self.findChild(QWidget, KEY_MP_GIRDER_BOTTOM_FLANGE_WIDTH)
         bt = self.findChild(QWidget, KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS)
-        # Disable bottom flange fields when symmetric OR when in Optimized mode
-        disable_bottom = is_symmetric or is_optimized
-        self._set_enabled(bw, not disable_bottom)
-        self._set_enabled(bt, not disable_bottom)
+        # Bottom flange follows the top flange when symmetric (both design modes)
+        self._set_enabled(bw, not is_symmetric)
+        self._set_enabled(bt, not is_symmetric)
 
         if is_symmetric:
             self._on_top_flange_changed()  # reuse — does the mirror + drawing update
@@ -2347,11 +2360,11 @@ class AdditionalInputs(QDialog):
         self._update_stiffener_cad()
 
     def _on_bearing_stiffener_count_changed(self, value: str) -> None:  # on_change: toggles spacing field enabled/disabled based on bearing stiffener count
+        """Disable spacing when count=1, enable + default 50mm when count>1."""
         if self._is_optimized():
             self._set_enabled(self.findChild(QWidget, KEY_MP_STIFFENER_SPACING), True)
             self._set_enabled(self.findChild(QLabel, KEY_MP_STIFFENER_SPACING + "_label"), True)
             return
-        """Disable spacing when count=1, enable + default 50mm when count>1."""
         try:
             count = int(value)
         except (ValueError, TypeError):

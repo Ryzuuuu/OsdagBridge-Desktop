@@ -38,6 +38,9 @@ class AdaptiveWidget(QStackedWidget):
         self._field_id      = field_id
         for widget in mode_widgets.values():
             self.addWidget(widget)
+        # Keep the height of a single field: in grids whose rows stretch, a
+        # Preferred stack grows and its fixed-height pages (Set Bounds) sit at the top.
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
     def switch_mode(self, mode: str) -> None:
         keys = list(self._mode_widgets.keys())
