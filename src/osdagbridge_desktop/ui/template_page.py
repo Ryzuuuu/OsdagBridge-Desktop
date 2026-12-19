@@ -356,6 +356,8 @@ class CustomWindow(QWidget):
 
         # CAD widget
         self.cad_comp_widget = BridgeDualCADWidget(self)
+        if self.input_dock is not None:
+            self.cad_comp_widget.set_design_mode(self.input_dock._current_design_mode)
         self.cad_comp_widget.setSizePolicy(
             QSizePolicy.Expanding, QSizePolicy.Expanding
         )

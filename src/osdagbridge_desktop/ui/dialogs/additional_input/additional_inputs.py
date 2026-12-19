@@ -67,6 +67,10 @@ class AdditionalInputs(QDialog):
         # Top-level tabs shown only for one Design Type: (tab widget, mode)
         self._mode_tabs = []
 
+        # Optimized: plate thickness lists the user picked explicitly (the others follow
+        # the first one picked; bearing stiffeners are always picked by the user)
+        self._opt_thickness_user_set: set[str] = set()
+
         self.setObjectName("AdditionalInputs")
         self.setMinimumSize(900, 520)
         
@@ -211,14 +215,6 @@ class AdditionalInputs(QDialog):
                 self._print_widget_tree(child, indent + 1)
 
     # ── Optimization tab and Optimized-mode helpers ───────────────────────────────
-
-    def _on_carbon_cost_toggled(self, *_args) -> None:  # on_change: carbon price and emission factors are editable only when carbon cost is included
-        cb = self.findChild(QCheckBox, KEY_OPT_CARBON_INCLUDE)
-        enabled = bool(cb and cb.isChecked())
-        for key in (KEY_OPT_CARBON_PRICE, KEY_OPT_CARBON_EF_STEEL,
-                    KEY_OPT_CARBON_EF_REINFORCEMENT, KEY_OPT_CARBON_EF_CONCRETE):
-            self._set_enabled(self.findChild(QWidget, key), enabled)
-            self._set_enabled(self.findChild(QLabel, key + "_label"), enabled)
 
     def _on_optimizer_expert_settings_clicked(self) -> None:  # on_click: opens the PSO expert settings popup; values go to working_input_dict
         from osdagbridge_desktop.ui.dialogs.additional_input.dialogs.optimizer_expert_dialog import OptimizerExpertDialog
@@ -568,11 +564,6 @@ class AdditionalInputs(QDialog):
             idx = self.tabs.indexOf(tab)
             if idx >= 0:
                 self.tabs.setTabVisible(idx, mode == normalized)
-
-        # Optimization > Cost: carbon inputs follow their checkbox
-        carbon_cb = self.findChild(QCheckBox, KEY_OPT_CARBON_INCLUDE)
-        if carbon_cb is not None:
-            self._on_carbon_cost_toggled()
 
         # Apply Tab Active/Deactive States-------------------------------------
         self.refresh_typical_section()
@@ -1885,6 +1876,47 @@ class AdditionalInputs(QDialog):
         if field_id == KEY_MP_GIRDER_TOP_FLANGE_THICKNESS and self._is_symmetric(suffix):
             self.working_input_dict[KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS + ".selected" + suffix] = list(chosen)
             self.working_input_dict[KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS + suffix] = "Custom"
+        self._propagate_plate_thicknesses(field_id, chosen)
+
+    # Girder plate thickness lists (stored per member) and stiffener thickness lists
+    # (Optimized value pickers, stored once). Bearing stiffeners are not included:
+    # the user always picks their available plates explicitly.
+    _OPT_GIRDER_THICKNESS_KEYS = (KEY_MP_GIRDER_TOP_FLANGE_THICKNESS, KEY_MP_GIRDER_BOTTOM_FLANGE_THICKNESS,
+                                  KEY_MP_GIRDER_WEB_THICKNESS)
+    _OPT_STIFFENER_THICKNESS_KEYS = (KEY_MP_STIFFENER_INTERMEDIATE_THICKNESS + ".values",
+                                     KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS + ".values")
+
+    def _on_opt_thickness_selected(self, field_id: str, chosen: list) -> None:  # on_selected: stiffener thickness list picked in Optimized
+        self.working_input_dict[field_id + ".selected"] = chosen
+        self._propagate_plate_thicknesses(field_id, chosen)
+
+    def _propagate_plate_thicknesses(self, source_id: str, chosen: list) -> None:  # Optimized: the first plate thickness list picked fills the plates the user has not picked yet
+        if not self._is_optimized():
+            return
+        group = self._OPT_GIRDER_THICKNESS_KEYS + self._OPT_STIFFENER_THICKNESS_KEYS
+        if source_id not in group:
+            return
+        self._opt_thickness_user_set.add(source_id)
+        gi, mi = self._get_current_girder_member_indices()
+        suffix = f".G{gi}.M{mi}"
+        for key in group:
+            if key in self._opt_thickness_user_set:
+                continue
+            if key in self._OPT_GIRDER_THICKNESS_KEYS:
+                self.working_input_dict[key + ".selected" + suffix] = list(chosen)
+                self.working_input_dict[key + suffix] = "Custom"
+            else:
+                self.working_input_dict[key + ".selected"] = list(chosen)
+            self._show_all_custom_as_custom(key)
+
+    def _show_all_custom_as_custom(self, key: str) -> None:  # utility: shows "Custom" on a TYPE_ALL_CUSTOM picker without opening its dialog
+        w = self.findChild(QWidget, key)
+        if isinstance(w, AdaptiveWidget):
+            w = w._mode_widgets.get("Optimized")
+        if isinstance(w, QComboBox):
+            w.blockSignals(True)
+            w.setCurrentText("Custom")
+            w.blockSignals(False)
 
     def _copy_girder_properties(self, source_g: int, target_g: int) -> None:
         import copy, re

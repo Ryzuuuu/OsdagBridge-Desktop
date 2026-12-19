@@ -685,11 +685,16 @@ class InputDock(QWidget):
         self._current_design_mode = str(mode_text or "Optimized").strip()
         self.is_require_field_changed = True
         self._refresh_mode_labelled_buttons()
-        output_dock = getattr(self.parent, "output_dock", None)
-        if output_dock is not None:
-            output_dock.set_design_mode(self._current_design_mode)
+        self._sync_design_mode_views()
         if self._current_design_mode.lower() == "custom":
             self.parent.common_design_func("Additional Inputs", target_tab="Member Properties")
+
+    def _sync_design_mode_views(self):
+        """Tell the output dock and the 2D CAD which Design Type is active."""
+        for name in ("output_dock", "cad_comp_widget"):
+            view = getattr(self.parent, name, None)
+            if view is not None and hasattr(view, "set_design_mode"):
+                view.set_design_mode(self._current_design_mode)
 
     def _refresh_mode_labelled_buttons(self):
         """Relabel schema buttons that declare ``button_label_by_mode`` (e.g. Modify Here / Set Bounds)."""
@@ -1122,9 +1127,7 @@ class InputDock(QWidget):
         if KEY_DESIGN_MODE in data and data[KEY_DESIGN_MODE]:
             self._current_design_mode = str(data[KEY_DESIGN_MODE]).strip()
             self._refresh_mode_labelled_buttons()
-            output_dock = getattr(self.parent, "output_dock", None)
-            if output_dock is not None:
-                output_dock.set_design_mode(self._current_design_mode)
+            self._sync_design_mode_views()
 
         # Mark required fields as changed so solve_extend_basic_input_dict
         # runs on the next Design call and derives all computed defaults.

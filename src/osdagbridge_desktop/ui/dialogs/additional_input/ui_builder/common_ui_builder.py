@@ -630,7 +630,7 @@ class UIBuilder(QWidget):
                     note = QLabel(field_def.get("text", ""))
                     note.setObjectName(field_def.get("id", ""))
                     note.setWordWrap(True)
-                    note.setStyleSheet("font-size: 10px; color: #777;")
+                    note.setStyleSheet(field_def.get("style", "font-size: 10px; color: #777;"))
                     grid.addWidget(note, row_idx, 0, 1, -1)
                     col += 2
                 elif ftype == TYPE_NOTICE:

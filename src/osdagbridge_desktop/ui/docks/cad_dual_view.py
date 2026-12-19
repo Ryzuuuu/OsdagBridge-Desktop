@@ -75,7 +75,26 @@ class BridgeDualCADWidget(QWidget):
         self.splitter.setStretchFactor(0, 1)
         self.splitter.setStretchFactor(1, 1)
         
+        # Optimized design: the drawings show the current inputs only as an
+        # illustration; the optimizer decides the layout and sections.
+        self.illustrative_banner = QLabel(
+            "Illustrative drawing \u2013 the number of girders, spacing, deck thickness and "
+            "sections are decided by the optimizer."
+        )
+        self.illustrative_banner.setObjectName("cad_illustrative_banner")
+        self.illustrative_banner.setWordWrap(True)
+        self.illustrative_banner.setStyleSheet(
+            "QLabel { background: #F4F8E6; color: #555; border: 1px solid #90AF13;"
+            " font-size: 11px; padding: 4px 8px; }"
+        )
+        self.illustrative_banner.setVisible(False)
+        layout.addWidget(self.illustrative_banner)
+
         layout.addWidget(self.splitter)
+
+    def set_design_mode(self, mode: str) -> None:
+        """Show the 'illustrative' note above the drawings when Design Type is Optimized."""
+        self.illustrative_banner.setVisible(str(mode).strip() == "Optimized")
     
     def set_cross_section_visible(self, visible):
         self.cross_visible = visible
