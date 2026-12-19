@@ -16,17 +16,18 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QPushButton, QVBo
 from osdagbridge_core.bridge_types.plate_girder.ui_fields_additional_input import (
     OPTIMIZER_EXPERT_SETTINGS_SCHEMA,
 )
+from osdagbridge_core.utils.common import TYPE_TEXTBOX
 from osdagbridge_desktop.ui.utils.custom_titlebar import CustomTitleBar
 from osdagbridge_desktop.ui.utils.custom_cursors import pointing_hand_cursor
 
 
-def _schema_field_ids(schema: dict) -> list[str]:
+def _schema_textbox_ids(schema: dict) -> list[str]:
     return [
         f["id"]
         for section in schema.get("sections", [])
         for row in section.get("rows", [])
         for f in row.get("fields", [])
-        if isinstance(f, dict) and f.get("id")
+        if isinstance(f, dict) and f.get("type") == TYPE_TEXTBOX
     ]
 
 
@@ -36,7 +37,7 @@ class OptimizerExpertDialog(QDialog):
         from osdagbridge_desktop.ui.dialogs.additional_input.ui_builder.common_ui_builder import UIBuilder
 
         self._dialog = dialog
-        self._keys = _schema_field_ids(OPTIMIZER_EXPERT_SETTINGS_SCHEMA)
+        self._keys = _schema_textbox_ids(OPTIMIZER_EXPERT_SETTINGS_SCHEMA)
         self._initial = {k: dialog.working_input_dict.get(k) for k in self._keys}
 
         self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint)

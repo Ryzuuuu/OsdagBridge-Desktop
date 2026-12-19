@@ -47,7 +47,7 @@ from osdagbridge_core.utils.common import (
     KEY_UTIL_DEFLECTION_CRACK, KEY_ANALYSIS_LOAD_COMBINATION,
     KEY_OUTPUT_DOCK_MEMBER_ID, KEY_OUTPUT_DOCK_LOAD_COMBINATION,
     KEY_TS_NO_OF_GIRDERS, TYPE_TEXTBOX, TYPE_NOTE,
-    KEY_OUT_OPT_STATUS,
+    KEY_OPTIMUM_STATUS,
 )
 from osdagbridge_desktop.ui.utils.custom_buttons import DockCustomButton
 from osdagbridge_desktop.ui.docks.dock_utils import apply_field_style
@@ -1086,7 +1086,7 @@ class OutputDock(QWidget):
                 w.setText(text)
                 if isinstance(w, QLineEdit):
                     w.setCursorPosition(0)
-            if key == KEY_OUT_OPT_STATUS:
+            if key == KEY_OPTIMUM_STATUS:
                 dot = self._w(key + ".indicator")
                 if isinstance(dot, QLabel):
                     self._style_status_dot(dot, text)
@@ -1097,7 +1097,7 @@ class OutputDock(QWidget):
             w = self._w(key)
             if isinstance(w, (QLineEdit, QLabel)):
                 w.setText(placeholder)
-        dot = self._w(KEY_OUT_OPT_STATUS + ".indicator")
+        dot = self._w(KEY_OPTIMUM_STATUS + ".indicator")
         if isinstance(dot, QLabel):
             self._style_status_dot(dot, "")
 

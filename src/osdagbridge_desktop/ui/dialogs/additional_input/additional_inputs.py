@@ -229,7 +229,7 @@ class AdditionalInputs(QDialog):
             return w._mode_widgets.get("Custom") or w.currentWidget()
         return w
 
-    def _cb_designation_choices(self, field_id: str) -> list:  # provider: section designations offered in the Optimized CB value picker
+    def _cb_designation_choices(self, field_id: str) -> list:  # compute: section designations offered in the Optimized CB value picker
         from osdagbridge_core.utils.common import get_angle_designation_list, get_channel_section_list
         type_key = {
             KEY_MP_CB_BRACING_SECTION_DESIGNATION + ".values": KEY_MP_CB_BRACING_SECTION_TYPE,
@@ -1886,11 +1886,11 @@ class AdditionalInputs(QDialog):
     _OPT_STIFFENER_THICKNESS_KEYS = (KEY_MP_STIFFENER_INTERMEDIATE_THICKNESS + ".values",
                                      KEY_MP_STIFFENER_LONGITUDINAL_THICKNESS + ".values")
 
-    def _on_opt_thickness_selected(self, field_id: str, chosen: list) -> None:  # on_selected: stiffener thickness list picked in Optimized
+    def _on_opt_thickness_selected(self, field_id: str, chosen: list) -> None:  # on_change: stiffener thickness list picked in Optimized
         self.working_input_dict[field_id + ".selected"] = chosen
         self._propagate_plate_thicknesses(field_id, chosen)
 
-    def _propagate_plate_thicknesses(self, source_id: str, chosen: list) -> None:  # Optimized: the first plate thickness list picked fills the plates the user has not picked yet
+    def _propagate_plate_thicknesses(self, source_id: str, chosen: list) -> None:  # on_change: in Optimized, the first plate thickness list picked fills the plates the user has not picked yet
         if not self._is_optimized():
             return
         group = self._OPT_GIRDER_THICKNESS_KEYS + self._OPT_STIFFENER_THICKNESS_KEYS
